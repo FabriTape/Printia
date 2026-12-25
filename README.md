@@ -12,42 +12,42 @@
 
 ---
 
-**Printia** es una aplicación **open source** para el escaneo, la impresión de documentos y la gestión práctica de impresoras en escritorio.
+**Printia** es una aplicación **open source** de escritorio en Linux para escanear, imprimir documentos y mantener impresoras sin fricción.
 
 Nace con una regla simple: que usar tu impresora o escáner no requiera crear una cuenta en la nube, aceptar telemetría oculta ni instalar suites propietarias de cientos de megabytes.
 
 - **Sin inicio de sesión** — abrís el programa y trabajás.
-- **Sin telemetría ni rastreo** — cero conexiones externas; tus documentos quedan únicamente en tu equipo.
-- **Sin vueltas** — controles claros, perfiles rápidos de un clic y ayudas solo cuando vos las pedís.
-- **Eficiente en RAM y velocidad** — interfaz nativa liviana y conexión persistente directa con el hardware.
+- **Sin telemetría ni rastreo** — cero conexiones externas; tus documentos y ajustes quedan únicamente en tu equipo (`~/.config/printia/`).
+- **Sin vueltas** — controles claros, perfiles desplegables por tamaño de hoja y ayudas contextuales solo cuando vos las pedís.
+- **Eficiente en RAM y velocidad** — interfaz nativa liviana (< 45 MB RSS en reposo) y conexión persistente directa con el hardware.
 
 ---
 
-## Estado Actual del Proyecto
+## Funcionalidades Implementadas (v0.2.0)
 
-Actualmente Printia cuenta con su **módulo núcleo de escaneo de alto rendimiento** ([`hp_scan_gui.py`](hp_scan_gui.py)), construido sobre `python3-sane` (`libsane`) en lugar de invocar subprocesos lentos en cada página:
+Printia integra sus tres módulos principales bajo el sistema de diseño liviano [*"Lienzo & Paleta Pastel"*](DESIGN.md):
 
-- **Conexión persistente a `libsane`**: descubre y abre el escáner una sola vez, manteniéndolo listo entre hojas para eliminar tiempos muertos de reconexión.
-- **Arquitectura *thread-safe***: hilo *worker* dedicado exclusivamente a SANE con comunicación asíncrona hacia la interfaz gráfica (la ventana nunca se congela y permite cancelación en tiempo real).
-- **Tolerancia a fallos y cambios de índice**: normalización automática de URIs dinámicos `airscan:e0/e1/...` (eSCL/USB) y reintento automático con reapertura de sesión ante cortes momentáneos.
-- **Flujo multipágina y formatos flexibles**: exportación a **PDF Multipágina** (usando `img2pdf` sin pérdidas y con mínimo uso de RAM), **PDF de 1 página**, **PNG** y **JPG**, con numeración correlativa automática sin sobrescribir archivos.
-- **Control real del hardware**: lectura dinámica de restricciones del escáner para DPI (`75` a `1200`), modos (`Color`, `Escala de grises`, `Lineart`), tamaños estándar (`A4`, `Letter`, `Legal`, `A5`, fotos) o área personalizada en milímetros, y rangos reales de brillo/contraste.
-- **Vista previa inmediata**: miniatura generada en segundo plano, rotación exacta sin pérdidas en `±90°` y descarte rápido de páginas en cola.
+### 1. Interfaz *"Lienzo & Paleta Pastel"*, Perfiles y Tutoriales en Dos Niveles
+- **Diseño limpio de bajo consumo (< 45 MB RAM)**: superficies claras (`#F8FAFC` / `#FFFFFF`), acentos pasteles inspirados en la paleta del logo oficial y tipografía adaptada a pantallas HiDPI sobre `tkinter.ttk`.
+- **Selector desplegable de perfiles por tamaño de hoja**: incluye 11 perfiles de fábrica protegidos (*A4 Color*, *A4 Factura Gris 150 DPI*, *A4 Blanco y Negro*, *Oficio/Legal*, *Carta/Letter*, *A5 Recibo*, *B5 Libro*, *A6 / DNI*, *Foto 10 × 15 cm*, *Foto 13 × 18 cm* y *Cama completa*) más guardado atómico de perfiles personalizados en `~/.config/printia/profiles.json`.
+- **Tutoriales en dos niveles no intrusivos**:
+  - *Recorrido inicial de Printia*: ventana flotante secundaria en la primera ejecución (o desde `Tutorial inicial`) que guía por las 5 zonas clave resaltando cada tarjeta en azul (`#245DC1`) sin deformar la ventana principal.
+  - *Ayudas contextuales (`?`)*: botones puntuales en cada sección que resaltan en azul la tarjeta consultada y explican sus opciones bajo demanda.
 
----
+### 2. Módulo Escanear (`libsane` Persistente)
+- **Conexión persistente a `python3-sane`**: descubre y abre el escáner una sola vez, manteniéndolo abierto entre páginas para eliminar tiempos muertos de reconexión.
+- **Arquitectura *thread-safe***: hilo *worker* dedicado exclusivamente a SANE con comunicación asíncrona hacia la interfaz, tolerancia a índices dinámicos `airscan:e0/e1/...` y reintento automático ante cortes USB/eSCL.
+- **Flujo multipágina y control real de hardware**: exportación a **PDF Multipágina** (`img2pdf` sin pérdidas), **PDF de 1 página**, **PNG** y **JPG**; selección de modo, DPI (`75`–`1200`), área física o personalizada en milímetros, brillo/contraste reales del dispositivo y registro técnico colapsable (oculto por defecto).
+- **Mesa de vista previa pastel (`#EEF2F6`)**: miniatura asíncrona en segundo plano, rotación exacta en `±90°` y descarte rápido de la última página.
 
-## Hoja de Ruta (Próximas Funcionalidades)
+### 3. Módulo Imprimir (Integración Directa con CUPS)
+- **Envío directo sin visores pesados**: soporte para `python3-cups` con respaldo automático en herramientas estándar POSIX (`lp`, `lpstat`).
+- **Control completo de impresión**: selector de impresoras CUPS con estado en vivo, número de copias, rango de páginas (`Todas` o intervalos como `1-3, 5`), simple o doble faz (borde largo/corto), múltiples páginas por hoja (`1`, `2` o `4`), calidad (*Borrador ahorro de tinta*, *Normal*, *Alta*) y ajuste automático a la hoja.
 
-El desarrollo de Printia avanza hacia una suite integral dividida en **Imprimir**, **Escanear** y **Herramientas**, bajo el sistema estético liviano [*"Lienzo & Paleta Pastel"*](DESIGN.md):
-
-- [ ] **Rediseño visual *"Lienzo & Paleta Pastel"***: fondo blanco limpio, tarjetas de bordes suaves y acentos pasteles inspirados en el logo oficial, manteniendo un consumo mínimo de memoria RAM (< 45 MB).
-- [ ] **Perfiles personalizados (1-Click Presets)**: guardado local en JSON (`~/.config/printia/profiles.json`) de tus combinaciones frecuentes de escaneo e impresión (ej. *DNI 300 DPI Gris*, *Factura liviana*, *Foto 600 DPI*, *Borrador doble faz*).
-- [ ] **Tutoriales en dos niveles (no intrusivos)**:
-  - *Tour de bienvenida* breve al abrir la app por primera vez con las funciones principales (y opción de saltar al instante).
-  - *Micro-tutoriales contextuales (`?`)* en las herramientas secundarias, que solo se abren mediante un botón cuando el usuario los necesita.
-- [ ] **Módulo de Impresión Directa (CUPS)**: selección de rangos, copias, doble faz, múltiples páginas por hoja (*N-up* / folleto) y modo ahorro de tinta sin depender de visores pesados.
-- [ ] **Modo Fotocopiadora y Modo DNI/Credencial**: escaneo directo a impresora en un clic y asistente para acomodar frente y dorso en una misma página.
-- [ ] **Caja de Herramientas de Impresora y PDF**: destrabar/purgar colas CUPS bloqueadas en un clic, consulta de estado e insumos (tinta/tóner), página de mantenimiento de cabezales, reordenamiento de páginas, unión/división de PDFs y OCR local opcional (*offline*).
+### 4. Módulo Herramientas (Rescate CUPS, Mantenimiento y PDF)
+- **Cola de impresión y rescate CUPS en un clic**: visualización de trabajos activos, cancelación individual y botón **Destrabar impresora** que purga trabajos bloqueados y reactiva la cola (`enable` + `accept`).
+- **Hoja de mantenimiento CMYK**: generación inmediata de patrón A4 de prueba y alineación de inyectores CMYK + Negro para guardar o enviar directo a la impresora.
+- **Modo DNI en hoja A4 y unión de documentos**: composición centrada de frente y dorso (desde archivos o tomando las últimas 2 páginas escaneadas) en una única página A4 lista para imprimir, además de unión de múltiples imágenes y PDFs en un solo documento.
 
 ---
 
@@ -57,18 +57,34 @@ En distribuciones basadas en **Debian / Ubuntu / Linux Mint**:
 
 ```bash
 sudo apt update
-sudo apt install -y python3-tk python3-pil python3-sane python3-img2pdf
+sudo apt install -y python3-tk python3-pil python3-sane python3-img2pdf python3-cups python3-pypdf
 ```
 
-> `python3-img2pdf` es opcional pero muy recomendado para ensamblar documentos PDF largos de forma instantánea y con consumo mínimo de memoria RAM.
+> `python3-img2pdf`, `python3-cups` y `python3-pypdf` (o `qpdf`) cuentan con respaldos automáticos, pero se recomiendan para ensamblar documentos PDF con consumo mínimo de memoria RAM y comunicación directa con CUPS.
 
 ### Ejecución
 
 ```bash
 git clone https://github.com/FabriTape/Printia.git
 cd Printia
-python3 hp_scan_gui.py
+python3 printia.py
 ```
+
+*(Por compatibilidad hacia atrás, ejecutar `python3 hp_scan_gui.py` también inicia `PrintiaApp`.)*
+
+---
+
+## Estructura del Proyecto
+
+- [`printia.py`](printia.py) — Punto de entrada principal de escritorio (`PrintiaApp`).
+- [`hp_scan_gui.py`](hp_scan_gui.py) — Lanzador compatible hacia atrás (`HPScanGUI = PrintiaApp`).
+- `printia/app.py` — Ventana principal e integración de las vistas Escanear, Imprimir y Herramientas.
+- `printia/theme.py` — Paleta *"Lienzo & Paleta Pastel"*, estilos `ttk` HiDPI y tarjetas `HighlightCard`.
+- `printia/tutorials.py` — Recorrido inicial flotante de 5 pasos y ayudas contextuales `?` con resalto azul.
+- `printia/settings.py` y `printia/profiles.py` — Persistencia local XDG y selector desplegable de perfiles.
+- `printia/sane_worker.py` — Hilo persistente dedicado a `libsane`.
+- `printia/cups_backend.py` — Servicio de impresión, consulta de colas y rescate CUPS.
+- `printia/doc_tools.py` — Empaquetado PDF multipágina, Modo DNI A4, unión de documentos y hoja CMYK.
 
 ---
 

@@ -78,11 +78,17 @@ Priorizar `python3-cups` (`import cups`) con fallback limpio a comandos POSIX es
   - Cancelar trabajo / Purgar cola: `conn.cancelJob(job_id)` / `conn.cancelAllJobs(printer_name)`
   - Reanudar impresora pausada: `conn.enablePrinter(printer_name)` y `conn.acceptJobs(printer_name)`
 
-## 4. Sistema de Tutoriales en Dos Niveles (0 MB extra en reposo)
+## 4. Sistema de Tutoriales en Dos Niveles y Barra de Perfiles (0 MB extra en reposo)
 
-1. **Onboarding Principal (Primer inicio)**:
-   - Se activa solo si `first_run_completed == false` (y puede reabrirse desde el botón `🎓 Tour` en la cabecera).
-   - Consiste en un popover ligero de 4 pasos que resalta con un borde pastel el área explicada (Equipo → Perfiles → Pestañas principales → Acción principal), con botones `Anterior`, `Siguiente` y `Saltar tour`.
-2. **Micro-Tutoriales Contextuales (`?`)**:
-   - Cada herramienta secundaria incluye un botón compacto `?`.
-   - Al pulsarlo, instancia bajo demanda un `tk.Toplevel` ligero (`transient`, cierra con `Esc` o clic afuera) leyendo su guía desde un diccionario estático de pasos claros, y se destruye al cerrarse (`destroy()`) liberando el 100% de sus recursos.
+0. **Sobriedad Visual y Desplegable de Perfiles**:
+   - Usar iconos/emojis **únicamente** en las 3 pestañas principales (`📄 Escanear`, `🖨️ Imprimir`, `🛠️ Herramientas`). Cero emojis en botones internos, perfiles o títulos de ayuda.
+   - Presentar los perfiles en un `ttk.Combobox` (desplegable) con una lista amplia de perfiles de fábrica basados en tamaños de hoja (*A4 Color*, *A4 Factura Gris*, *A4 B&N*, *Oficio/Legal*, *Carta/Letter*, *A5 Recibo*, *B5 Libro*, *A6/DNI*, *Foto 10×15*, *Foto 13×18*, *Cama completa*) + los perfiles personalizados del usuario (protegiendo los de fábrica contra borrado accidental).
+1. **Tutorial Principal en Segunda Ventana (`tk.Toplevel` + Resalto Sincronizado)**:
+   - Se activa si `first_run_completed == false` (o desde el botón `Tutorial inicial` de la cabecera).
+   - Abre una segunda ventana flotante compacta titulada `"Recorrido inicial de Printia"` (`tk.Toplevel(root)`, `transient(root)`) de modo que **nunca empuje ni deforme el layout** de la ventana principal.
+   - Secuencia de pasos: 1) Dispositivo, 2) Perfiles desplegables, 3) Módulos principales, 4) Vista previa, 5) Parámetros y botones de ayuda (`?`) como cierre natural hacia las ayudas secundarias.
+   - Al avanzar entre pasos (`Anterior`, `Siguiente`, `Saltar`), resalta el contenedor real en la ventana principal cambiando su borde a `2–3 px` color acento (`#245DC1`) y su fondo a `#F4F8FF`. Al cerrar la ventana del tutorial, restaura los estilos originales.
+2. **Ayudas Secundarias Contextuales (`?`) con Resalto Azul**:
+   - Cada sección secundaria incluye un botón compacto `?`.
+   - Al abrir cualquier ayuda `?`, **resalta en azul (`#245DC1` / `#F4F8FF`) la tarjeta de esa sección** mientras la ventana/cuadro de ayuda permanece abierto, limpiando el resalto al cerrarse.
+   - El título del diálogo muestra directamente el nombre del tema (ej.: `"Perfiles personalizados"`, `"Parámetros de escaneo"`), **sin** anteponer `"Micro-tutorial:"` ni emojis, y destruye el `Toplevel` al cerrarse (`destroy()`).
