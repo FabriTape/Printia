@@ -1,0 +1,27 @@
+# Byte-compiled / cache de Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Empaquetado / distribución
+build/
+dist/
+*.egg-info/
+*.spec
+
+# Archivos temporales o salidas de prueba locales
+*.tmp
+temp_scans/
+hpscan_sane_*/
+printia_tmp_*/
+
+# Archivos del sistema / editores
+.DS_Store
+Thumbs.db
+*.swp
+*~
