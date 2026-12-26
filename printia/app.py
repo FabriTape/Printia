@@ -9,6 +9,7 @@ impresión directa vía CUPS y herramientas de mantenimiento y PDF.
 from __future__ import annotations
 
 import base64
+from collections import deque
 import glob
 import inspect
 import io
@@ -25,6 +26,11 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any
 
 from PIL import Image, ImageChops
+
+try:
+    from printia import __version__ as APP_VERSION
+except Exception:
+    APP_VERSION = "0.2.0"
 
 from printia.cups_backend import CupsService
 from printia.doc_tools import (
@@ -77,6 +83,27 @@ QUALITY_LABEL_TO_KEY = {
     "Alta": 5,
 }
 QUALITY_KEY_TO_LABEL = {v: k for k, v in QUALITY_LABEL_TO_KEY.items()}
+
+CHANGELOG_ENTRIES: list[tuple[str, list[str]]] = [
+    (
+        "v0.2.0 (2026-12-25) - Primera version publica",
+        [
+            "Interfaz nativa liviana 'Lienzo y Paleta Pastel' (< 45 MB RAM).",
+            "Modulo Escanear con conexion SANE persistente, multipagina PDF, rotacion y zoom.",
+            "Modulo Imprimir directo con CUPS, vista previa paginada (PDF, imagenes, texto y Office) y zoom.",
+            "Modulo Herramientas: cola y rescate CUPS, hoja de mantenimiento CMYK, Modo DNI A4 y union de PDFs.",
+            "Selector desplegable con 11 perfiles de fabrica y guardado atomico de perfiles personalizados.",
+            "Tutorial inicial flotante de 5 pasos y ayudas contextuales (?) con resalto azul sincronizado.",
+            "Ventana 'Acerca de' con version, creditos y registro de actualizaciones.",
+        ],
+    ),
+    (
+        "v0.1.0 - Prototipo inicial",
+        [
+            "Primera interfaz Tkinter sobre python3-sane con conexion persistente y exportacion PDF multipagina.",
+        ],
+    ),
+]
 
 ZONE_TO_TAB = {
     "device": "scan",
@@ -242,14 +269,369 @@ def _pil_to_photoimage(img: Image.Image) -> tk.PhotoImage:
     return tk.PhotoImage(data=b64)
 
 
+def _extract_transparent_emblem(logo_path: Path) -> Image.Image:
+    """Recorta el emblema superior de Printia_logo.jpeg y quita el fondo blanco a RGBA."""
+    with Image.open(logo_path) as src:
+        rgb = src.convert("RGB")
+    try:
+        w, h = rgb.size
+        band = rgb.crop((0, int(h * 0.08), w, int(h * 0.68)))
+        bg = Image.new("RGB", band.size, (255, 255, 255))
+        diff = ImageChops.difference(band, bg)
+        bbox = diff.point(lambda p: 255 if p > 18 else 0).getbbox()
+        emblem = band.crop(bbox).convert("RGBA") if bbox else band.convert("RGBA")
+        band.close()
+        bg.close()
+        diff.close()
+    finally:
+        rgb.close()
+
+    # Escala a tamaño de trabajo liviano (~256px) antes del flood-fill para rapidez y poca RAM.
+    emblem.thumbnail((256, 256), RESAMPLE_LANCZOS)
+    ew, eh = emblem.size
+    padded = Image.new("RGBA", (ew + 4, eh + 4), (255, 255, 255, 255))
+    padded.paste(emblem, (2, 2))
+    emblem.close()
+
+    pw, ph = padded.size
+    px = padded.load()
+
+    def _is_white(r: int, g: int, b: int) -> bool:
+        return min(r, g, b) > 226 and (max(r, g, b) - min(r, g, b)) < 24
+
+    visited = bytearray(pw * ph)
+    q: deque[tuple[int, int]] = deque([(0, 0)])
+    visited[0] = 1
+    while q:
+        x, y = q.popleft()
+        r, g, b, _a = px[x, y]
+        px[x, y] = (r, g, b, 0)
+        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+            if 0 <= nx < pw and 0 <= ny < ph:
+                idx = ny * pw + nx
+                if not visited[idx]:
+                    nr, ng, nb, _na = px[nx, ny]
+                    if _is_white(nr, ng, nb):
+                        visited[idx] = 1
+                        q.append((nx, ny))
+
+    # Agujero de la paleta (zona inferior derecha)
+    seeds = [
+        (x, y)
+        for y in range(int(ph * 0.68), int(ph * 0.86))
+        for x in range(int(pw * 0.54), int(pw * 0.72))
+        if px[x, y][3] > 0 and min(px[x, y][:3]) > 240
+    ]
+    if seeds:
+        sx, sy = seeds[len(seeds) // 2]
+        hq: deque[tuple[int, int]] = deque([(sx, sy)])
+        seen_h = {(sx, sy)}
+        hole: list[tuple[int, int]] = []
+        while hq:
+            x, y = hq.popleft()
+            hole.append((x, y))
+            if len(hole) > 2000:
+                hole.clear()
+                break
+            for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
+                if 0 <= nx < pw and 0 <= ny < ph and (nx, ny) not in seen_h:
+                    nr, ng, nb, na = px[nx, ny]
+                    if na > 0 and _is_white(nr, ng, nb):
+                        seen_h.add((nx, ny))
+                        hq.append((nx, ny))
+        for x, y in hole:
+            r, g, b, _a = px[x, y]
+            px[x, y] = (r, g, b, 0)
+
+    alpha_bbox = padded.split()[3].getbbox()
+    trimmed = padded.crop(alpha_bbox) if alpha_bbox else padded
+    tw, th = trimmed.size
+    side = int(max(tw, th) * 1.06)
+    square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    square.paste(trimmed, ((side - tw) // 2, (side - th) // 2), trimmed)
+    if trimmed is not padded:
+        trimmed.close()
+    padded.close()
+    return square
+
+
+def _query_x11_workarea(root: tk.Misc) -> tuple[int, int, int, int]:
+    """Obtiene el área útil de pantalla (x, y, w, h) descontando la barra de tareas."""
+    sw = max(800, root.winfo_screenwidth())
+    sh = max(600, root.winfo_screenheight())
+    xprop_bin = shutil.which("xprop")
+    if xprop_bin:
+        try:
+            res = subprocess.run(
+                [xprop_bin, "-root", "_NET_WORKAREA"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+            if res.returncode == 0 and "=" in res.stdout:
+                vals = [int(n) for n in re.findall(r"\d+", res.stdout.split("=", 1)[1])]
+                if len(vals) >= 4 and vals[2] >= 640 and vals[3] >= 480:
+                    return vals[0], vals[1], vals[2], vals[3]
+        except Exception:
+            pass
+    # Respaldo conservador descontando barra de tareas (~48 px)
+    return 0, 0, sw, max(540, sh - 48)
+
+
+class ZoomViewerWindow(tk.Toplevel):
+    """Visor flotante liviano con zoom y arrastre para inspeccionar escaneos o documentos."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        title: str,
+        image_path: str | None = None,
+        pdf_path: str | None = None,
+        pdf_page: int = 1,
+        text_content: str | None = None,
+        temp_dir: str | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.title(title)
+        self.configure(bg=PALETTE["bg_canvas"])
+        self.transient(parent)
+
+        wx, wy, ww, wh = _query_x11_workarea(parent)
+        vw = min(920, max(620, int(ww * 0.78)))
+        vh = min(680, max(480, int(wh * 0.84)))
+        vx = wx + max(0, (ww - vw) // 2)
+        vy = wy + max(0, (wh - vh - 24) // 2)
+        self.geometry(f"{vw}x{vh}+{vx}+{vy}")
+        self.minsize(520, 400)
+
+        self._image_path = image_path
+        self._pdf_path = pdf_path
+        self._pdf_page = pdf_page
+        self._text_content = text_content
+        self._temp_dir = temp_dir or tempfile.gettempdir()
+        self._rendered_png: str | None = None
+        self._zoom: float = 1.0
+        self._photo: tk.PhotoImage | None = None
+        self._text_size: int = 11
+
+        # Barra superior de controles de zoom
+        bar = tk.Frame(
+            self,
+            bg=PALETTE["bg_card"],
+            highlightthickness=1,
+            highlightbackground=PALETTE["border_subtle"],
+            padx=10,
+            pady=6,
+        )
+        bar.pack(fill="x", padx=10, pady=(10, 6))
+
+        ttk.Button(
+            bar, text="-", style="Soft.TButton", width=3, command=lambda: self._step_zoom(-0.25)
+        ).pack(side="left", padx=(0, 4))
+
+        self.zoom_var = tk.StringVar(value="100%")
+        ttk.Button(
+            bar, textvariable=self.zoom_var, style="Soft.TButton", width=7, command=self._reset_zoom
+        ).pack(side="left", padx=(0, 4))
+
+        ttk.Button(
+            bar, text="+", style="Soft.TButton", width=3, command=lambda: self._step_zoom(0.25)
+        ).pack(side="left", padx=(0, 10))
+
+        self.hint_var = tk.StringVar(
+            value="Usá +/- o Ctrl+Rueda para acercar; arrastrá con el mouse para desplazarte."
+            if text_content is None
+            else "Usá +/- para cambiar el tamaño de letra."
+        )
+        tk.Label(
+            bar,
+            textvariable=self.hint_var,
+            bg=PALETTE["bg_card"],
+            fg=PALETTE["text_secondary"],
+            font=("Sans", 9),
+            anchor="w",
+        ).pack(side="left", fill="x", expand=True)
+
+        ttk.Button(bar, text="Cerrar", style="Soft.TButton", command=self._close).pack(side="right")
+
+        # Área principal
+        body = tk.Frame(
+            self,
+            bg=PALETTE["bg_preview"],
+            highlightthickness=1,
+            highlightbackground=PALETTE["border_subtle"],
+        )
+        body.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+        if text_content is not None:
+            self._text_widget = tk.Text(
+                body,
+                wrap="word",
+                bg=PALETTE["bg_card"],
+                fg=PALETTE["text_primary"],
+                relief="flat",
+                padx=14,
+                pady=12,
+                font=(resolve_mono_font_family(self), self._text_size),
+            )
+            ys = ttk.Scrollbar(body, orient="vertical", command=self._text_widget.yview)
+            self._text_widget.configure(yscrollcommand=ys.set)
+            self._text_widget.insert("1.0", text_content)
+            self._text_widget.configure(state="disabled")
+            self._text_widget.pack(side="left", fill="both", expand=True)
+            ys.pack(side="right", fill="y")
+            self._canvas = None
+        else:
+            self._text_widget = None
+            self._canvas = tk.Canvas(
+                body,
+                bg=PALETTE["bg_preview"],
+                highlightthickness=0,
+                bd=0,
+            )
+            ys = ttk.Scrollbar(body, orient="vertical", command=self._canvas.yview)
+            xs = ttk.Scrollbar(body, orient="horizontal", command=self._canvas.xview)
+            self._canvas.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+            ys.pack(side="right", fill="y")
+            xs.pack(side="bottom", fill="x")
+            self._canvas.pack(side="left", fill="both", expand=True)
+
+            self._canvas.bind("<ButtonPress-1>", lambda e: self._canvas.scan_mark(e.x, e.y))
+            self._canvas.bind("<B1-Motion>", lambda e: self._canvas.scan_dragto(e.x, e.y, gain=1))
+            self._canvas.bind("<MouseWheel>", self._on_wheel)
+            self._canvas.bind("<Button-4>", lambda _e: self._step_zoom(0.2))
+            self._canvas.bind("<Button-5>", lambda _e: self._step_zoom(-0.2))
+            self._canvas.bind("<Configure>", lambda _e: self._schedule_render())
+
+        self.bind("<Escape>", lambda _e: self._close())
+        self.bind("<plus>", lambda _e: self._step_zoom(0.25))
+        self.bind("<KP_Add>", lambda _e: self._step_zoom(0.25))
+        self.bind("<minus>", lambda _e: self._step_zoom(-0.25))
+        self.bind("<KP_Subtract>", lambda _e: self._step_zoom(-0.25))
+        self.bind("<0>", lambda _e: self._reset_zoom())
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+        self._render_after_id: str | None = None
+        if self._canvas is not None:
+            self._prepare_source_and_render()
+
+    def _prepare_source_and_render(self) -> None:
+        if self._image_path and os.path.isfile(self._image_path):
+            self._schedule_render()
+        elif self._pdf_path and os.path.isfile(self._pdf_path):
+            self.hint_var.set("Renderizando página en alta definición...")
+            threading.Thread(target=self._worker_render_pdf, daemon=True).start()
+
+    def _worker_render_pdf(self) -> None:
+        out_prefix = os.path.join(
+            self._temp_dir, f"zoom_pdf_{os.getpid()}_{id(self)}_{self._pdf_page}"
+        )
+        png = _render_pdf_page_png(self._pdf_path or "", self._pdf_page, out_prefix, max_px=1500)
+        if png and os.path.isfile(png):
+            self._rendered_png = png
+            self._image_path = png
+            if self.winfo_exists():
+                self.after(0, self._on_pdf_rendered)
+
+    def _on_pdf_rendered(self) -> None:
+        if not self.winfo_exists():
+            return
+        self.hint_var.set("Usá +/- o la rueda para acercar; arrastrá con el mouse para desplazarte.")
+        self._render_image()
+
+    def _on_wheel(self, event: Any) -> None:
+        delta = 0.2 if getattr(event, "delta", 0) > 0 else -0.2
+        self._step_zoom(delta)
+
+    def _step_zoom(self, delta: float) -> None:
+        if self._text_widget is not None:
+            self._text_size = max(8, min(22, self._text_size + (2 if delta > 0 else -2)))
+            self._text_widget.configure(font=(resolve_mono_font_family(self), self._text_size))
+            self.zoom_var.set(f"{int(round(self._text_size / 11 * 100))}%")
+            return
+        self._zoom = max(0.5, min(4.0, round(self._zoom + delta, 2)))
+        self.zoom_var.set(f"{int(round(self._zoom * 100))}%")
+        self._render_image()
+
+    def _reset_zoom(self) -> None:
+        if self._text_widget is not None:
+            self._text_size = 11
+            self._text_widget.configure(font=(resolve_mono_font_family(self), self._text_size))
+            self.zoom_var.set("100%")
+            return
+        self._zoom = 1.0
+        self.zoom_var.set("100%")
+        self._render_image()
+
+    def _schedule_render(self) -> None:
+        if self._render_after_id is not None:
+            try:
+                self.after_cancel(self._render_after_id)
+            except Exception:
+                pass
+        self._render_after_id = self.after(60, self._render_image)
+
+    def _render_image(self) -> None:
+        self._render_after_id = None
+        if self._canvas is None or not self.winfo_exists():
+            return
+        if not self._image_path or not os.path.isfile(self._image_path):
+            return
+        cw = max(self._canvas.winfo_width(), 500)
+        ch = max(self._canvas.winfo_height(), 380)
+        resized = None
+        try:
+            with Image.open(self._image_path) as im:
+                ow, oh = im.size
+                fit_scale = min((cw - 24) / max(1, ow), (ch - 24) / max(1, oh))
+                scale = max(0.05, fit_scale * self._zoom)
+                tw = max(1, min(3200, int(ow * scale)))
+                th = max(1, min(3200, int(oh * scale)))
+                resized = im.resize((tw, th), RESAMPLE_BILINEAR)
+            self._photo = _pil_to_photoimage(resized)
+            self._canvas.delete("all")
+            px = max(cw // 2, tw // 2 + 12)
+            py = max(ch // 2, th // 2 + 12)
+            self._canvas.create_image(px, py, image=self._photo, anchor="center")
+            self._canvas.configure(scrollregion=(0, 0, max(cw, tw + 24), max(ch, th + 24)))
+        except Exception:
+            pass
+        finally:
+            if resized is not None:
+                resized.close()
+
+    def _close(self) -> None:
+        if self._render_after_id is not None:
+            try:
+                self.after_cancel(self._render_after_id)
+            except Exception:
+                pass
+        self._photo = None
+        if self._rendered_png and os.path.isfile(self._rendered_png):
+            try:
+                os.remove(self._rendered_png)
+            except OSError:
+                pass
+        if self.winfo_exists():
+            self.destroy()
+
+
 class PrintiaApp(tk.Tk):
     """Ventana principal de Printia con vistas de Escaneo, Impresión y Herramientas."""
 
     def __init__(self) -> None:
         super().__init__()
         self.title("Printia")
-        self.geometry("1040x740")
-        self.minsize(920, 660)
+        wx, wy, ww, wh = _query_x11_workarea(self)
+        # Reserva margen superior/inferior para barra de título (~32px) y panel del sistema.
+        win_w = min(1040, max(840, ww - 20))
+        win_h = min(700, max(540, wh - 42))
+        pos_x = wx + max(0, (ww - win_w) // 2)
+        pos_y = wy + max(0, (wh - win_h - 32) // 2)
+        self.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        self.minsize(min(840, max(640, ww - 20)), min(540, max(460, wh - 42)))
 
         self.style = apply_printia_theme(self)
         self._ui_font = resolve_ui_font_family(self)
@@ -278,10 +660,15 @@ class PrintiaApp(tk.Tk):
         self.last_output_file: str | None = None
         self.preview_photo: tk.PhotoImage | None = None
         self.print_preview_photo: tk.PhotoImage | None = None
+        self._scan_zoom: float = 1.0
+        self._print_zoom: float = 1.0
+        self._print_text_font_size: int = 8
         self._print_preview_source: str | None = None
         self._print_preview_pdf: str | None = None
         self._print_preview_page: int = 1
         self._print_preview_total_pages: int = 1
+        self._zoom_viewer: ZoomViewerWindow | None = None
+        self._about_window: tk.Toplevel | None = None
         self._tour_after_id: str | None = None
         self.log_visible = False
 
@@ -331,51 +718,31 @@ class PrintiaApp(tk.Tk):
     # =========================================================================
 
     def _load_brand_icons(self) -> None:
-        """Carga el emblema recortado (printia_icon.png o recorte de Printia_logo.jpeg) sin retener RAM."""
+        """Carga el emblema transparente (printia_icon.png o Printia_logo.jpeg) sin cortar ni fondo blanco."""
         repo_dir = Path(__file__).resolve().parent.parent
         icon_path = repo_dir / "printia_icon.png"
         logo_path = repo_dir / "Printia_logo.jpeg"
         if not icon_path.is_file() and not logo_path.is_file():
             return
+        emblem_rgba = None
         icon64 = None
         badge44 = None
         try:
             if icon_path.is_file():
                 with Image.open(icon_path) as src:
-                    icon64 = src.convert("RGBA").resize((64, 64), RESAMPLE_LANCZOS)
+                    emblem_rgba = src.convert("RGBA")
             else:
-                with Image.open(logo_path) as src:
-                    try:
-                        src.draft("RGB", (512, 512))
-                    except Exception:
-                        pass
-                    rgb = src.convert("RGB")
-                    # Recorta la banda superior donde está el emblema sin el texto inferior.
-                    w, h = rgb.size
-                    band = rgb.crop((0, int(h * 0.09), w, int(h * 0.67)))
-                    bg = Image.new("RGB", band.size, (255, 255, 255))
-                    diff = ImageChops.difference(band, bg)
-                    bbox = diff.point(lambda p: 255 if p > 18 else 0).getbbox()
-                    emblem = band.crop(bbox) if bbox else band
-                    ew, eh = emblem.size
-                    side = int(max(ew, eh) * 1.08)
-                    square = Image.new("RGB", (side, side), (255, 255, 255))
-                    square.paste(emblem, ((side - ew) // 2, (side - eh) // 2))
-                    icon64 = square.resize((64, 64), RESAMPLE_LANCZOS)
-                    square.close()
-                    if emblem is not band:
-                        emblem.close()
-                    band.close()
-                    bg.close()
-                    diff.close()
-                    rgb.close()
-            badge44 = icon64.resize((44, 44), RESAMPLE_LANCZOS)
+                emblem_rgba = _extract_transparent_emblem(logo_path)
+            icon64 = emblem_rgba.resize((64, 64), RESAMPLE_LANCZOS)
+            badge44 = emblem_rgba.resize((44, 44), RESAMPLE_LANCZOS)
             self._icon_photo = _pil_to_photoimage(icon64)
             self._badge_photo = _pil_to_photoimage(badge44)
             self.iconphoto(True, self._icon_photo)
         except Exception:
             pass
         finally:
+            if emblem_rgba is not None:
+                emblem_rgba.close()
             if icon64 is not None:
                 icon64.close()
             if badge44 is not None:
@@ -428,8 +795,10 @@ class PrintiaApp(tk.Tk):
                 image=self._badge_photo,
                 bg=PALETTE["bg_card"],
                 bd=0,
+                width=46,
+                height=46,
             )
-            badge_lbl.pack(side="left", padx=(0, 8))
+            badge_lbl.pack(side="left", padx=(0, 8), pady=1)
 
         brand_text = tk.Frame(brand, bg=PALETTE["bg_card"])
         brand_text.pack(side="left")
@@ -443,16 +812,24 @@ class PrintiaApp(tk.Tk):
         ).pack(anchor="w")
         tk.Label(
             brand_text,
-            text="PRINT, SCAN & TOOLS",
+            text="PRINT, SCAN & TOOLS. NOTHING ELSE.",
             bg=PALETTE["bg_card"],
             fg="#C29528",
             font=(self._ui_font, 8, "bold"),
             anchor="w",
         ).pack(anchor="w")
 
-        # Botón derecho: Tutorial inicial
+        # Botones derechos: Tutorial inicial y Acerca de
         right_box = tk.Frame(topbar, bg=PALETTE["bg_card"])
         right_box.pack(side="right")
+        self.about_btn = ttk.Button(
+            right_box,
+            text="Acerca de",
+            style="Soft.TButton",
+            command=self.open_about_dialog,
+        )
+        self.about_btn.pack(side="right", padx=(6, 0))
+
         self.tour_btn = ttk.Button(
             right_box,
             text="Tutorial inicial",
@@ -549,6 +926,156 @@ class PrintiaApp(tk.Tk):
             self.refresh_jobs_async()
         elif tab_key == "print":
             self._update_print_summary()
+
+    def open_about_dialog(self) -> tk.Toplevel:
+        """Abre la ventana 'Acerca de Printia' con logo grande, version, creditos y changelog."""
+        if self._about_window is not None and self._about_window.winfo_exists():
+            self._about_window.lift()
+            self._about_window.focus_force()
+            return self._about_window
+
+        dlg = tk.Toplevel(self)
+        dlg.title("Acerca de Printia")
+        dlg.configure(bg=PALETTE["bg_canvas"])
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        self._about_window = dlg
+
+        card = tk.Frame(
+            dlg,
+            bg=PALETTE["bg_card"],
+            highlightthickness=1,
+            highlightbackground=PALETTE["border_subtle"],
+            padx=20,
+            pady=16,
+        )
+        card.pack(fill="both", expand=True, padx=12, pady=12)
+
+        # Logo grande (cargado bajo demanda y liberado al cerrar la ventana)
+        logo_photo: tk.PhotoImage | None = None
+        logo_path = Path(__file__).resolve().parent.parent / "Printia_logo.jpeg"
+        if logo_path.is_file():
+            resized = None
+            try:
+                with Image.open(logo_path) as src:
+                    resized = src.convert("RGB").resize((200, 200), RESAMPLE_LANCZOS)
+                logo_photo = _pil_to_photoimage(resized)
+            except Exception:
+                logo_photo = None
+            finally:
+                if resized is not None:
+                    resized.close()
+
+        if logo_photo is not None:
+            dlg._about_logo_photo = logo_photo  # type: ignore[attr-defined]
+            tk.Label(card, image=logo_photo, bg=PALETTE["bg_card"], bd=0).pack(pady=(0, 8))
+
+        tk.Label(
+            card,
+            text=f"Printia  v{APP_VERSION}",
+            bg=PALETTE["bg_card"],
+            fg=PALETTE["text_primary"],
+            font=(self._ui_font, 15, "bold"),
+        ).pack()
+
+        tk.Label(
+            card,
+            text="PRINT, SCAN & TOOLS. NOTHING ELSE.",
+            bg=PALETTE["bg_card"],
+            fg="#C29528",
+            font=(self._ui_font, 9, "bold"),
+        ).pack(pady=(2, 8))
+
+        tk.Label(
+            card,
+            text=(
+                "Software open source creado con Gemini por FabriTape (2026).\n"
+                "Sin inicio de sesion, sin telemetria y de bajo consumo de RAM.\n"
+                "Licencia MIT  |  Apoyo: https://ko-fi.com/fabritape"
+            ),
+            bg=PALETTE["bg_card"],
+            fg=PALETTE["text_secondary"],
+            font=(self._ui_font, 9),
+            justify="center",
+        ).pack(pady=(0, 10))
+
+        tk.Label(
+            card,
+            text="Registro de actualizaciones",
+            bg=PALETTE["bg_card"],
+            fg=PALETTE["text_primary"],
+            font=(self._ui_font, 10, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(0, 4))
+
+        log_box = tk.Frame(
+            card,
+            bg=PALETTE["bg_canvas"],
+            highlightthickness=1,
+            highlightbackground=PALETTE["border_subtle"],
+        )
+        log_box.pack(fill="both", expand=True, pady=(0, 12))
+
+        changelog_txt = tk.Text(
+            log_box,
+            width=58,
+            height=9,
+            wrap="word",
+            bg=PALETTE["bg_canvas"],
+            fg=PALETTE["text_primary"],
+            relief="flat",
+            bd=0,
+            padx=10,
+            pady=8,
+            font=(self._ui_font, 9),
+        )
+        ys = ttk.Scrollbar(log_box, orient="vertical", command=changelog_txt.yview)
+        changelog_txt.configure(yscrollcommand=ys.set)
+        for idx, (heading, items) in enumerate(CHANGELOG_ENTRIES):
+            if idx > 0:
+                changelog_txt.insert("end", "\n")
+            changelog_txt.insert("end", f"{heading}\n")
+            for item in items:
+                changelog_txt.insert("end", f"  - {item}\n")
+        changelog_txt.configure(state="disabled")
+        changelog_txt.pack(side="left", fill="both", expand=True)
+        ys.pack(side="right", fill="y")
+
+        def _close_about(_event: Any = None) -> None:
+            if hasattr(dlg, "_about_logo_photo"):
+                dlg._about_logo_photo = None  # type: ignore[attr-defined]
+            if dlg.winfo_exists():
+                dlg.destroy()
+            self._about_window = None
+
+        btn_row = tk.Frame(card, bg=PALETTE["bg_card"])
+        btn_row.pack(fill="x")
+
+        ttk.Button(
+            btn_row,
+            text="Apoyar en Ko-fi",
+            style="Soft.TButton",
+            command=lambda: self._open_with_desktop("https://ko-fi.com/fabritape"),
+        ).pack(side="left")
+
+        ttk.Button(
+            btn_row,
+            text="Cerrar",
+            style="PrimaryDark.TButton",
+            command=_close_about,
+        ).pack(side="right")
+
+        dlg.bind("<Escape>", _close_about)
+        dlg.protocol("WM_DELETE_WINDOW", _close_about)
+
+        dlg.update_idletasks()
+        wx, wy, ww, wh = _query_x11_workarea(self)
+        dw = max(dlg.winfo_reqwidth(), 480)
+        dh = max(dlg.winfo_reqheight(), 460)
+        x = wx + max(0, (ww - dw) // 2)
+        y = wy + max(0, (wh - dh - 24) // 2)
+        dlg.geometry(f"+{x}+{y}")
+        return dlg
 
     def _ensure_zone_visible(self, zone: str) -> None:
         """Cambia automáticamente de pestaña si un paso del tutorial apunta a otra vista."""
@@ -685,9 +1212,36 @@ class PrintiaApp(tk.Tk):
     # =========================================================================
 
     def _build_scan_view(self, parent: tk.Frame) -> None:
-        """Construye la vista de escaneo con controles a la izquierda y vista previa a la derecha."""
-        left_col = tk.Frame(parent, bg=PALETTE["bg_canvas"])
-        left_col.pack(side="left", fill="both", expand=True, padx=(0, 10))
+        """Construye la vista de escaneo con columna izquierda desplazable y vista previa a la derecha."""
+        left_host = tk.Frame(parent, bg=PALETTE["bg_canvas"])
+        left_host.pack(side="left", fill="both", expand=True, padx=(0, 10))
+
+        self.scan_left_canvas = tk.Canvas(
+            left_host,
+            bg=PALETTE["bg_canvas"],
+            highlightthickness=0,
+            bd=0,
+        )
+        self.scan_left_scroll = ttk.Scrollbar(
+            left_host,
+            orient="vertical",
+            command=self.scan_left_canvas.yview,
+        )
+        self.scan_left_canvas.configure(yscrollcommand=self.scan_left_scroll.set)
+        self.scan_left_canvas.pack(side="left", fill="both", expand=True)
+
+        left_col = tk.Frame(self.scan_left_canvas, bg=PALETTE["bg_canvas"])
+        self._scan_left_inner = left_col
+        self._scan_left_window = self.scan_left_canvas.create_window(
+            (0, 0), window=left_col, anchor="nw"
+        )
+
+        left_col.bind("<Configure>", lambda _e: self._sync_scan_left_scroll())
+        self.scan_left_canvas.bind("<Configure>", self._on_scan_left_canvas_configure)
+
+        # Rueda del mouse sobre la columna izquierda (sin interferir con el scroll interno del log)
+        left_host.bind("<Enter>", lambda _e: self._bind_scan_left_wheel(True))
+        left_host.bind("<Leave>", lambda _e: self._bind_scan_left_wheel(False))
 
         right_col = tk.Frame(parent, bg=PALETTE["bg_canvas"], width=320)
         right_col.pack(side="right", fill="y")
@@ -883,7 +1437,7 @@ class PrintiaApp(tk.Tk):
         self.actions_card = HighlightCard(
             left_col, title="Archivo de salida", padding=(12, 8)
         )
-        self.actions_card.pack(fill="both", expand=True)
+        self.actions_card.pack(fill="x", pady=(0, 4))
         self.tutorial.register_zone("actions", self.actions_card)
 
         create_help_button(
@@ -1012,7 +1566,7 @@ class PrintiaApp(tk.Tk):
         )
         self.log_text = tk.Text(
             self.log_container,
-            height=5,
+            height=6,
             wrap="word",
             state="disabled",
             bg=PALETTE["bg_canvas"],
@@ -1031,7 +1585,7 @@ class PrintiaApp(tk.Tk):
         log_scroll.pack(side="right", fill="y")
 
     def _build_scan_preview_panel(self, parent: tk.Frame) -> None:
-        """Construye la mesa de vista previa piedra pastel (#EEF2F6) con rotación y descarte."""
+        """Construye la mesa de vista previa piedra pastel (#EEF2F6) con zoom, rotación y descarte."""
         self.preview_info_var = tk.StringVar(value="Sin vista previa")
         tk.Label(
             parent,
@@ -1040,7 +1594,7 @@ class PrintiaApp(tk.Tk):
             fg=PALETTE["text_secondary"],
             font=("Sans", 9),
             anchor="center",
-        ).pack(fill="x", pady=(0, 6))
+        ).pack(fill="x", pady=(0, 4))
 
         self.preview_box = tk.Frame(
             parent,
@@ -1048,18 +1602,76 @@ class PrintiaApp(tk.Tk):
             highlightthickness=1,
             highlightbackground=PALETTE["border_subtle"],
         )
-        self.preview_box.pack(fill="both", expand=True, pady=(0, 8))
+        self.preview_box.pack(fill="both", expand=True, pady=(0, 6))
         self.preview_box.pack_propagate(False)
 
-        self.preview_label = tk.Label(
+        self.preview_canvas = tk.Canvas(
             self.preview_box,
+            bg=PALETTE["bg_preview"],
+            highlightthickness=0,
+            bd=0,
+        )
+        self.preview_canvas.pack(fill="both", expand=True)
+        self.preview_canvas.bind("<ButtonPress-1>", lambda e: self.preview_canvas.scan_mark(e.x, e.y))
+        self.preview_canvas.bind("<B1-Motion>", lambda e: self.preview_canvas.scan_dragto(e.x, e.y, gain=1))
+        self.preview_canvas.bind("<Double-Button-1>", lambda _e: self.open_scan_zoom_viewer())
+        self.preview_canvas.bind("<Control-MouseWheel>", self._on_scan_wheel_zoom)
+        self.preview_canvas.bind("<Control-Button-4>", lambda _e: self._step_scan_zoom(0.25))
+        self.preview_canvas.bind("<Control-Button-5>", lambda _e: self._step_scan_zoom(-0.25))
+
+        self.preview_label = tk.Label(
+            self.preview_canvas,
             text="Escaneá una hoja para\nver la vista previa en papel",
             bg=PALETTE["bg_preview"],
             fg=PALETTE["text_secondary"],
             font=("Sans", 10),
             justify="center",
         )
-        self.preview_label.pack(fill="both", expand=True, padx=10, pady=10)
+        self.preview_label.place(relx=0.5, rely=0.5, anchor="center")
+
+        # Controles de zoom de vista previa escaneada
+        scan_zoom_row = tk.Frame(parent, bg=PALETTE["bg_card"])
+        scan_zoom_row.pack(fill="x", pady=(0, 6))
+
+        self.scan_zoom_out_btn = ttk.Button(
+            scan_zoom_row,
+            text="-",
+            style="Soft.TButton",
+            width=3,
+            command=lambda: self._step_scan_zoom(-0.25),
+            state="disabled",
+        )
+        self.scan_zoom_out_btn.pack(side="left", padx=(0, 3))
+
+        self.scan_zoom_var = tk.StringVar(value="100%")
+        self.scan_zoom_reset_btn = ttk.Button(
+            scan_zoom_row,
+            textvariable=self.scan_zoom_var,
+            style="Soft.TButton",
+            width=6,
+            command=self._reset_scan_zoom,
+            state="disabled",
+        )
+        self.scan_zoom_reset_btn.pack(side="left", padx=(0, 3))
+
+        self.scan_zoom_in_btn = ttk.Button(
+            scan_zoom_row,
+            text="+",
+            style="Soft.TButton",
+            width=3,
+            command=lambda: self._step_scan_zoom(0.25),
+            state="disabled",
+        )
+        self.scan_zoom_in_btn.pack(side="left", padx=(0, 6))
+
+        self.scan_zoom_win_btn = ttk.Button(
+            scan_zoom_row,
+            text="Ampliar",
+            style="Soft.TButton",
+            command=self.open_scan_zoom_viewer,
+            state="disabled",
+        )
+        self.scan_zoom_win_btn.pack(side="right", fill="x", expand=True)
 
         rot_row = tk.Frame(parent, bg=PALETTE["bg_card"])
         rot_row.pack(fill="x", pady=(0, 6))
@@ -1091,15 +1703,70 @@ class PrintiaApp(tk.Tk):
         )
         self.discard_last_btn.pack(fill="x")
 
+    def _on_scan_left_canvas_configure(self, event: Any) -> None:
+        """Ajusta el ancho del contenido interno al ancho visible del canvas izquierdo."""
+        self.scan_left_canvas.itemconfigure(self._scan_left_window, width=event.width)
+        self._sync_scan_left_scroll()
+
+    def _sync_scan_left_scroll(self) -> None:
+        """Actualiza el área desplazable y muestra la barra vertical solo cuando hace falta."""
+        if not hasattr(self, "scan_left_canvas") or not self.scan_left_canvas.winfo_exists():
+            return
+        bbox = self.scan_left_canvas.bbox("all")
+        if not bbox:
+            return
+        self.scan_left_canvas.configure(scrollregion=bbox)
+        content_h = bbox[3] - bbox[1]
+        view_h = self.scan_left_canvas.winfo_height()
+        if view_h <= 1:
+            return
+        mapped = self.scan_left_scroll.winfo_ismapped()
+        if content_h > view_h + 2 and not mapped:
+            self.scan_left_scroll.pack(side="right", fill="y", padx=(4, 0))
+        elif content_h <= view_h - 2 and mapped:
+            self.scan_left_scroll.pack_forget()
+            self.scan_left_canvas.yview_moveto(0.0)
+
+    def _bind_scan_left_wheel(self, active: bool) -> None:
+        """Activa o desactiva el desplazamiento con rueda sobre la columna izquierda."""
+        if active:
+            self.bind_all("<MouseWheel>", self._on_scan_left_wheel, add="+")
+            self.bind_all("<Button-4>", self._on_scan_left_wheel, add="+")
+            self.bind_all("<Button-5>", self._on_scan_left_wheel, add="+")
+        else:
+            self.unbind_all("<MouseWheel>")
+            self.unbind_all("<Button-4>")
+            self.unbind_all("<Button-5>")
+
+    def _on_scan_left_wheel(self, event: Any) -> None:
+        """Desplaza la columna izquierda de Escanear salvo cuando el cursor está sobre el log."""
+        if self.current_tab != "scan":
+            return
+        if getattr(event, "widget", None) is self.log_text:
+            return
+        bbox = self.scan_left_canvas.bbox("all")
+        if not bbox or (bbox[3] - bbox[1]) <= self.scan_left_canvas.winfo_height() + 2:
+            return
+        if getattr(event, "num", None) == 4 or getattr(event, "delta", 0) > 0:
+            self.scan_left_canvas.yview_scroll(-2, "units")
+        elif getattr(event, "num", None) == 5 or getattr(event, "delta", 0) < 0:
+            self.scan_left_canvas.yview_scroll(2, "units")
+
     def toggle_log_panel(self) -> None:
-        """Muestra u oculta el acordeón del registro técnico SANE."""
+        """Muestra u oculta el acordeón del registro técnico SANE y desplaza para hacerlo visible."""
         self.log_visible = not self.log_visible
         if self.log_visible:
-            self.log_container.pack(fill="both", expand=True, pady=(6, 0))
+            self.log_container.pack(fill="x", pady=(6, 0))
             self.log_toggle_btn.configure(text="Ocultar registro técnico")
+            self.update_idletasks()
+            self._sync_scan_left_scroll()
+            self.scan_left_canvas.yview_moveto(1.0)
         else:
             self.log_container.pack_forget()
             self.log_toggle_btn.configure(text="Mostrar registro técnico")
+            self.update_idletasks()
+            self._sync_scan_left_scroll()
+            self.scan_left_canvas.yview_moveto(0.0)
 
     # =========================================================================
     # VISTA 2: Imprimir (CUPS directo)
@@ -1322,8 +1989,28 @@ class PrintiaApp(tk.Tk):
         self.print_preview_box.pack(fill="both", expand=True, pady=(0, 6))
         self.print_preview_box.pack_propagate(False)
 
-        self.print_preview_label = tk.Label(
+        self.print_preview_canvas = tk.Canvas(
             self.print_preview_box,
+            bg=PALETTE["bg_preview"],
+            highlightthickness=0,
+            bd=0,
+        )
+        self.print_preview_canvas.pack(fill="both", expand=True)
+        self.print_preview_canvas.bind(
+            "<ButtonPress-1>", lambda e: self.print_preview_canvas.scan_mark(e.x, e.y)
+        )
+        self.print_preview_canvas.bind(
+            "<B1-Motion>", lambda e: self.print_preview_canvas.scan_dragto(e.x, e.y, gain=1)
+        )
+        self.print_preview_canvas.bind(
+            "<Double-Button-1>", lambda _e: self.open_print_zoom_viewer()
+        )
+        self.print_preview_canvas.bind("<Control-MouseWheel>", self._on_print_wheel_zoom)
+        self.print_preview_canvas.bind("<Control-Button-4>", lambda _e: self._step_print_zoom(0.25))
+        self.print_preview_canvas.bind("<Control-Button-5>", lambda _e: self._step_print_zoom(-0.25))
+
+        self.print_preview_label = tk.Label(
+            self.print_preview_canvas,
             text="Seleccioná un PDF, imagen, texto o DOCX\npara ver su vista previa antes de imprimir",
             bg=PALETTE["bg_preview"],
             fg=PALETTE["text_secondary"],
@@ -1331,7 +2018,51 @@ class PrintiaApp(tk.Tk):
             justify="center",
             wraplength=260,
         )
-        self.print_preview_label.pack(fill="both", expand=True, padx=8, pady=8)
+        self.print_preview_label.place(relx=0.5, rely=0.5, anchor="center")
+
+        # Controles de zoom de vista previa de impresión
+        print_zoom_row = tk.Frame(sbody, bg=PALETTE["bg_card"])
+        print_zoom_row.pack(fill="x", pady=(0, 6))
+
+        self.print_zoom_out_btn = ttk.Button(
+            print_zoom_row,
+            text="-",
+            style="Soft.TButton",
+            width=3,
+            command=lambda: self._step_print_zoom(-0.25),
+            state="disabled",
+        )
+        self.print_zoom_out_btn.pack(side="left", padx=(0, 3))
+
+        self.print_zoom_var = tk.StringVar(value="100%")
+        self.print_zoom_reset_btn = ttk.Button(
+            print_zoom_row,
+            textvariable=self.print_zoom_var,
+            style="Soft.TButton",
+            width=6,
+            command=self._reset_print_zoom,
+            state="disabled",
+        )
+        self.print_zoom_reset_btn.pack(side="left", padx=(0, 3))
+
+        self.print_zoom_in_btn = ttk.Button(
+            print_zoom_row,
+            text="+",
+            style="Soft.TButton",
+            width=3,
+            command=lambda: self._step_print_zoom(0.25),
+            state="disabled",
+        )
+        self.print_zoom_in_btn.pack(side="left", padx=(0, 6))
+
+        self.print_zoom_win_btn = ttk.Button(
+            print_zoom_row,
+            text="Ampliar",
+            style="Soft.TButton",
+            command=self.open_print_zoom_viewer,
+            state="disabled",
+        )
+        self.print_zoom_win_btn.pack(side="right", fill="x", expand=True)
 
         # Navegación de páginas para PDFs y documentos Office multipágina
         nav_row = tk.Frame(sbody, bg=PALETTE["bg_card"])
@@ -1447,6 +2178,90 @@ class PrintiaApp(tk.Tk):
             self.print_prev_page_btn.configure(state="disabled")
             self.print_next_page_btn.configure(state="disabled")
 
+    def _set_print_zoom_controls_enabled(self, enabled: bool) -> None:
+        st = "normal" if enabled else "disabled"
+        for btn in (
+            self.print_zoom_out_btn,
+            self.print_zoom_reset_btn,
+            self.print_zoom_in_btn,
+            self.print_zoom_win_btn,
+        ):
+            btn.configure(state=st)
+
+    def _on_print_wheel_zoom(self, event: Any) -> None:
+        self._step_print_zoom(0.25 if getattr(event, "delta", 0) > 0 else -0.25)
+
+    def _step_print_zoom(self, delta: float) -> None:
+        path = self.print_file_var.get().strip()
+        if not path or not os.path.isfile(path):
+            return
+        ext = os.path.splitext(path)[1].lower()
+        if ext in TEXT_PRINT_EXTS:
+            self._print_text_font_size = max(7, min(16, self._print_text_font_size + (1 if delta > 0 else -1)))
+            self.print_zoom_var.set(f"{int(round(self._print_text_font_size / 8 * 100))}%")
+            self.print_preview_label.configure(font=(self._mono_font, self._print_text_font_size))
+            return
+        new_zoom = max(1.0, min(3.0, round(self._print_zoom + delta, 2)))
+        if new_zoom == self._print_zoom:
+            return
+        self._print_zoom = new_zoom
+        self.print_zoom_var.set(f"{int(round(self._print_zoom * 100))}%")
+        self._reload_print_preview_at_zoom()
+
+    def _reset_print_zoom(self) -> None:
+        self._print_zoom = 1.0
+        self._print_text_font_size = 8
+        self.print_zoom_var.set("100%")
+        path = self.print_file_var.get().strip()
+        if path and os.path.isfile(path) and os.path.splitext(path)[1].lower() in TEXT_PRINT_EXTS:
+            self.print_preview_label.configure(font=(self._mono_font, self._print_text_font_size))
+            return
+        self._reload_print_preview_at_zoom()
+
+    def _reload_print_preview_at_zoom(self) -> None:
+        path = self.print_file_var.get().strip()
+        if not path or not os.path.isfile(path):
+            return
+        ext = os.path.splitext(path)[1].lower()
+        if ext in IMAGE_PRINT_EXTS:
+            threading.Thread(
+                target=self._worker_print_preview_image,
+                args=(path, self._print_zoom),
+                daemon=True,
+            ).start()
+        elif self._print_preview_pdf and os.path.isfile(self._print_preview_pdf):
+            threading.Thread(
+                target=self._worker_print_preview_pdf,
+                args=(path, self._print_preview_pdf, self._print_preview_page, self._print_zoom),
+                daemon=True,
+            ).start()
+
+    def open_print_zoom_viewer(self) -> None:
+        """Abre una ventana ampliada con zoom libre para el documento a imprimir."""
+        path = self.print_file_var.get().strip()
+        if not path or not os.path.isfile(path):
+            return
+        if self._zoom_viewer is not None and self._zoom_viewer.winfo_exists():
+            self._zoom_viewer._close()
+        ext = os.path.splitext(path)[1].lower()
+        title = f"Vista previa - {os.path.basename(path)}"
+        if ext in IMAGE_PRINT_EXTS:
+            self._zoom_viewer = ZoomViewerWindow(self, title=title, image_path=path, temp_dir=self.temp_dir)
+        elif self._print_preview_pdf and os.path.isfile(self._print_preview_pdf):
+            self._zoom_viewer = ZoomViewerWindow(
+                self,
+                title=f"{title} (Pág. {self._print_preview_page})",
+                pdf_path=self._print_preview_pdf,
+                pdf_page=self._print_preview_page,
+                temp_dir=self.temp_dir,
+            )
+        elif ext in TEXT_PRINT_EXTS:
+            try:
+                content = Path(path).read_text(encoding="utf-8", errors="replace")[:120000]
+            except OSError:
+                content = ""
+            self._zoom_viewer = ZoomViewerWindow(self, title=title, text_content=content)
+
     def _step_print_preview_page(self, delta: int) -> None:
         """Avanza o retrocede la página renderizada en la vista previa de impresión."""
         if not self._print_preview_pdf or not os.path.isfile(self._print_preview_pdf):
@@ -1459,7 +2274,12 @@ class PrintiaApp(tk.Tk):
         self.print_preview_info_var.set(f"Renderizando página {new_page}...")
         threading.Thread(
             target=self._worker_print_preview_pdf,
-            args=(self._print_preview_source or self._print_preview_pdf, self._print_preview_pdf, new_page),
+            args=(
+                self._print_preview_source or self._print_preview_pdf,
+                self._print_preview_pdf,
+                new_page,
+                self._print_zoom,
+            ),
             daemon=True,
         ).start()
 
@@ -1471,10 +2291,16 @@ class PrintiaApp(tk.Tk):
         self._print_preview_pdf = None
         self._print_preview_page = 1
         self._print_preview_total_pages = 1
+        self._print_zoom = 1.0
+        self._print_text_font_size = 8
+        self.print_zoom_var.set("100%")
         self._update_print_page_nav()
+        self.print_preview_canvas.delete("all")
+        self.print_preview_label.place(relx=0.5, rely=0.5, anchor="center")
 
         if not path or not os.path.isfile(path):
             self.print_preview_photo = None
+            self._set_print_zoom_controls_enabled(False)
             self.print_preview_info_var.set("Sin documento seleccionado")
             self.print_preview_label.configure(
                 image="",
@@ -1548,6 +2374,7 @@ class PrintiaApp(tk.Tk):
             if len(lines) > 18 or len(raw) >= 3000:
                 snippet += "\n..."
             self.print_preview_photo = None
+            self._set_print_zoom_controls_enabled(True)
             self.print_preview_info_var.set(f"{name} ({size_kb} KB - texto plano)")
             self.print_preview_label.configure(
                 image="",
@@ -1567,14 +2394,16 @@ class PrintiaApp(tk.Tk):
                 font=("Sans", 9),
             )
 
-    def _worker_print_preview_image(self, path: str) -> None:
+    def _worker_print_preview_image(self, path: str, zoom: float = 1.0) -> None:
         """Genera en segundo plano la miniatura para una imagen seleccionada en Imprimir."""
         thumb = None
         try:
+            max_w = int(260 * max(1.0, zoom))
+            max_h = int(320 * max(1.0, zoom))
             with Image.open(path) as im:
                 orig_size = im.size
                 thumb = im.copy()
-            thumb.thumbnail((260, 320), RESAMPLE_BILINEAR)
+            thumb.thumbnail((max_w, max_h), RESAMPLE_BILINEAR)
             buf = io.BytesIO()
             try:
                 thumb.save(buf, format="PNG")
@@ -1589,12 +2418,15 @@ class PrintiaApp(tk.Tk):
             if thumb is not None:
                 thumb.close()
 
-    def _worker_print_preview_pdf(self, source_path: str, pdf_path: str, page: int) -> None:
+    def _worker_print_preview_pdf(
+        self, source_path: str, pdf_path: str, page: int, zoom: float = 1.0
+    ) -> None:
         """Renderiza una página de PDF en segundo plano vía pdftoppm o Ghostscript."""
         total = _get_pdf_page_count(pdf_path) or 1
         page = max(1, min(page, total))
-        out_prefix = os.path.join(self.temp_dir, f"print_prev_{os.getpid()}_{page}")
-        png_path = _render_pdf_page_png(pdf_path, page, out_prefix, max_px=320)
+        z = max(1.0, zoom)
+        out_prefix = os.path.join(self.temp_dir, f"print_prev_{os.getpid()}_{page}_{int(z*100)}")
+        png_path = _render_pdf_page_png(pdf_path, page, out_prefix, max_px=int(340 * z))
         if not png_path:
             size_kb = max(1, os.path.getsize(pdf_path) // 1024)
             msg = (
@@ -1609,7 +2441,7 @@ class PrintiaApp(tk.Tk):
         try:
             with Image.open(png_path) as im:
                 thumb = im.copy()
-            thumb.thumbnail((260, 320), RESAMPLE_BILINEAR)
+            thumb.thumbnail((int(260 * z), int(320 * z)), RESAMPLE_BILINEAR)
             buf = io.BytesIO()
             try:
                 thumb.save(buf, format="PNG")
@@ -2416,12 +3248,21 @@ class PrintiaApp(tk.Tk):
                         self._print_preview_total_pages = total
                         self.print_preview_photo = tk.PhotoImage(data=b64)
                         self.print_preview_info_var.set(caption)
-                        self.print_preview_label.configure(
-                            image=self.print_preview_photo,
-                            text="",
-                            justify="center",
-                            anchor="center",
+                        self.print_preview_label.place_forget()
+                        self.print_preview_canvas.delete("all")
+                        cw = max(self.print_preview_canvas.winfo_width(), 270)
+                        ch = max(self.print_preview_canvas.winfo_height(), 300)
+                        pw = self.print_preview_photo.width()
+                        ph = self.print_preview_photo.height()
+                        cx = max(cw // 2, pw // 2 + 8)
+                        cy = max(ch // 2, ph // 2 + 8)
+                        self.print_preview_canvas.create_image(
+                            cx, cy, image=self.print_preview_photo, anchor="center"
                         )
+                        self.print_preview_canvas.configure(
+                            scrollregion=(0, 0, max(cw, pw + 16), max(ch, ph + 16))
+                        )
+                        self._set_print_zoom_controls_enabled(True)
                         self._update_print_page_nav()
                 elif kind == "print_preview_fallback":
                     source_path, text_msg = msg[1], msg[2]
@@ -2680,23 +3521,68 @@ class PrintiaApp(tk.Tk):
 
     # --- Miniatura, rotación y descarte ---
 
+    def _on_scan_wheel_zoom(self, event: Any) -> None:
+        self._step_scan_zoom(0.25 if getattr(event, "delta", 0) > 0 else -0.25)
+
+    def _step_scan_zoom(self, delta: float) -> None:
+        if not self.last_preview_file or not os.path.isfile(self.last_preview_file):
+            return
+        new_zoom = max(1.0, min(3.0, round(self._scan_zoom + delta, 2)))
+        if new_zoom == self._scan_zoom:
+            return
+        self._scan_zoom = new_zoom
+        self.scan_zoom_var.set(f"{int(round(self._scan_zoom * 100))}%")
+        threading.Thread(
+            target=self._worker_preview,
+            args=(self.last_preview_file, None, self._scan_zoom),
+            daemon=True,
+        ).start()
+
+    def _reset_scan_zoom(self) -> None:
+        self._scan_zoom = 1.0
+        self.scan_zoom_var.set("100%")
+        if self.last_preview_file and os.path.isfile(self.last_preview_file):
+            threading.Thread(
+                target=self._worker_preview,
+                args=(self.last_preview_file, None, 1.0),
+                daemon=True,
+            ).start()
+
+    def open_scan_zoom_viewer(self) -> None:
+        """Abre una ventana ampliada con zoom libre para la última página escaneada."""
+        if not self.last_preview_file or not os.path.isfile(self.last_preview_file):
+            return
+        if self._zoom_viewer is not None and self._zoom_viewer.winfo_exists():
+            self._zoom_viewer._close()
+        self._zoom_viewer = ZoomViewerWindow(
+            self,
+            title=f"Vista previa escaneada - {os.path.basename(self.last_preview_file)}",
+            image_path=self.last_preview_file,
+            temp_dir=self.temp_dir,
+        )
+
     def _request_preview(self, path: str, caption: str | None = None) -> None:
         if not path or not os.path.isfile(path):
             self._clear_preview()
             return
         self.last_preview_file = path
+        self._scan_zoom = 1.0
+        self.scan_zoom_var.set("100%")
         self.preview_info_var.set(caption or os.path.basename(path))
         threading.Thread(
-            target=self._worker_preview, args=(path, caption), daemon=True
+            target=self._worker_preview, args=(path, caption, 1.0), daemon=True
         ).start()
 
-    def _worker_preview(self, path: str, caption: str | None) -> None:
+    def _worker_preview(
+        self, path: str, caption: str | None, zoom: float = 1.0
+    ) -> None:
         thumb = None
         try:
+            z = max(1.0, zoom)
             with Image.open(path) as im:
                 orig_size = im.size
                 thumb = im.copy()
-            thumb.thumbnail((276, 400), RESAMPLE_BILINEAR)
+            thumb.thumbnail((int(276 * z), int(380 * z)), RESAMPLE_BILINEAR)
             buf = io.BytesIO()
             try:
                 thumb.save(buf, format="PNG")
@@ -2718,7 +3604,18 @@ class PrintiaApp(tk.Tk):
         try:
             photo = tk.PhotoImage(data=b64_data)
             self.preview_photo = photo
-            self.preview_label.configure(image=photo, text="")
+            self.preview_label.place_forget()
+            self.preview_canvas.delete("all")
+            cw = max(self.preview_canvas.winfo_width(), 276)
+            ch = max(self.preview_canvas.winfo_height(), 320)
+            pw = photo.width()
+            ph = photo.height()
+            cx = max(cw // 2, pw // 2 + 8)
+            cy = max(ch // 2, ph // 2 + 8)
+            self.preview_canvas.create_image(cx, cy, image=photo, anchor="center")
+            self.preview_canvas.configure(
+                scrollregion=(0, 0, max(cw, pw + 16), max(ch, ph + 16))
+            )
             self.preview_info_var.set(info)
         except Exception as err:
             self._append_log(f">> Error mostrando miniatura: {err}")
@@ -2727,9 +3624,13 @@ class PrintiaApp(tk.Tk):
     def _clear_preview(self) -> None:
         self.last_preview_file = None
         self.preview_photo = None
+        self._scan_zoom = 1.0
+        self.scan_zoom_var.set("100%")
+        self.preview_canvas.delete("all")
         self.preview_label.configure(
             image="", text="Escaneá una hoja para\nver la vista previa en papel"
         )
+        self.preview_label.place(relx=0.5, rely=0.5, anchor="center")
         self.preview_info_var.set("Sin vista previa")
         self._update_buttons()
 
@@ -2871,6 +3772,7 @@ class PrintiaApp(tk.Tk):
             self.area_frame.grid()
         else:
             self.area_frame.grid_remove()
+        self.after_idle(self._sync_scan_left_scroll)
 
     def _toggle_bc(self) -> None:
         state = "normal" if self.use_bc_var.get() else "disabled"
@@ -2930,6 +3832,13 @@ class PrintiaApp(tk.Tk):
         )
         self.rot_left_btn.configure(state="normal" if can_rotate else "disabled")
         self.rot_right_btn.configure(state="normal" if can_rotate else "disabled")
+        for zbtn in (
+            self.scan_zoom_out_btn,
+            self.scan_zoom_reset_btn,
+            self.scan_zoom_in_btn,
+            self.scan_zoom_win_btn,
+        ):
+            zbtn.configure(state="normal" if can_rotate else "disabled")
         self.discard_last_btn.configure(
             state="normal" if (count > 0 and not self.busy) else "disabled"
         )
@@ -2977,6 +3886,17 @@ class PrintiaApp(tk.Tk):
         """Cierra tutoriales, hilo SANE y directorios temporales sin dejar fugas."""
         self.cancel_requested = True
         self._cancel_timers()
+        try:
+            if self._zoom_viewer is not None and self._zoom_viewer.winfo_exists():
+                self._zoom_viewer._close()
+        except Exception:
+            pass
+        try:
+            if self._about_window is not None and self._about_window.winfo_exists():
+                self._about_window.destroy()
+            self._about_window = None
+        except Exception:
+            pass
         try:
             self.tutorial.close_help()
             self.tutorial.close_tour()

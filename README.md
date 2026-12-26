@@ -4,65 +4,74 @@
   # Printia
   **PRINT, SCAN & TOOLS. NOTHING ELSE.**
 
-  [![License: MIT](https://img.shields.io/badge/Licencia-MIT-131F3A.svg)](LICENSE)
-  [![Platform: Linux](https://img.shields.io/badge/Plataforma-Linux%20(SANE%20%2B%20CUPS)-1CA0A0.svg)](#instalación-y-requisitos)
-  [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-2A67C2.svg)](#instalación-y-requisitos)
-  [![Ko-fi](https://img.shields.io/badge/Apoyar%20en%20Ko--fi-FabriTape-F4BE22?logo=ko-fi&logoColor=131F3A)](https://ko-fi.com/fabritape)
+  [![License: MIT](https://img.shields.io/badge/License-MIT-131F3A.svg)](LICENSE)
+  [![Platform: Linux](https://img.shields.io/badge/Platform-Linux%20(SANE%20%2B%20CUPS)-1CA0A0.svg)](#installation--requirements)
+  [![Python: 3.9+](https://img.shields.io/badge/Python-3.9%2B-2A67C2.svg)](#installation--requirements)
+  [![Ko-fi](https://img.shields.io/badge/Support%20on%20Ko--fi-FabriTape-F4BE22?logo=ko-fi&logoColor=131F3A)](https://ko-fi.com/fabritape)
 </div>
 
 ---
 
-**Printia** es una aplicación **open source** de escritorio en Linux para escanear, imprimir documentos y mantener impresoras sin fricción.
+**Printia** is a lightweight, **open-source** Linux desktop application for scanning, printing documents, and maintaining printers without friction.
 
-Nace con una regla simple: que usar tu impresora o escáner no requiera crear una cuenta en la nube, aceptar telemetría oculta ni instalar suites propietarias de cientos de megabytes.
+It starts from a simple rule: using your own printer or scanner should not require creating a cloud account, accepting hidden telemetry, or installing bloated proprietary suites taking hundreds of megabytes of RAM.
 
-- **Sin inicio de sesión** — abrís el programa y trabajás.
-- **Sin telemetría ni rastreo** — cero conexiones externas; tus documentos y ajustes quedan únicamente en tu equipo (`~/.config/printia/`).
-- **Sin vueltas** — controles claros, perfiles desplegables por tamaño de hoja y ayudas contextuales solo cuando vos las pedís.
-- **Eficiente en RAM y velocidad** — interfaz nativa liviana (< 45 MB RSS en reposo) y conexión persistente directa con el hardware.
+- **No login required** — open the app and get to work.
+- **No telemetry or tracking** — zero external connections; your documents and settings stay strictly on your machine (`~/.config/printia/`).
+- **No clutter** — clear controls, paper-size profile presets, and contextual help only when you ask for it.
+- **Fast and low-RAM** — native lightweight UI (< 45 MB RSS at idle) with a persistent direct connection to your scanner hardware.
 
----
-
-## Funcionalidades Implementadas (v0.2.0)
-
-Printia integra sus tres módulos principales bajo el sistema de diseño liviano [*"Lienzo & Paleta Pastel"*](DESIGN.md):
-
-### 1. Interfaz *"Lienzo & Paleta Pastel"*, Perfiles y Tutoriales en Dos Niveles
-- **Diseño limpio de bajo consumo (< 45 MB RAM)**: superficies claras (`#F8FAFC` / `#FFFFFF`), acentos pasteles inspirados en la paleta del logo oficial y tipografía adaptada a pantallas HiDPI sobre `tkinter.ttk`.
-- **Selector desplegable de perfiles por tamaño de hoja**: incluye 11 perfiles de fábrica protegidos (*A4 Color*, *A4 Factura Gris 150 DPI*, *A4 Blanco y Negro*, *Oficio/Legal*, *Carta/Letter*, *A5 Recibo*, *B5 Libro*, *A6 / DNI*, *Foto 10 × 15 cm*, *Foto 13 × 18 cm* y *Cama completa*) más guardado atómico de perfiles personalizados en `~/.config/printia/profiles.json`.
-- **Tutoriales en dos niveles no intrusivos**:
-  - *Recorrido inicial de Printia*: ventana flotante secundaria en la primera ejecución (o desde `Tutorial inicial`) que guía por las 5 zonas clave resaltando cada tarjeta en azul (`#245DC1`) sin deformar la ventana principal.
-  - *Ayudas contextuales (`?`)*: botones puntuales en cada sección que resaltan en azul la tarjeta consultada y explican sus opciones bajo demanda.
-
-### 2. Módulo Escanear (`libsane` Persistente)
-- **Conexión persistente a `python3-sane`**: descubre y abre el escáner una sola vez, manteniéndolo abierto entre páginas para eliminar tiempos muertos de reconexión.
-- **Arquitectura *thread-safe***: hilo *worker* dedicado exclusivamente a SANE con comunicación asíncrona hacia la interfaz, tolerancia a índices dinámicos `airscan:e0/e1/...` y reintento automático ante cortes USB/eSCL.
-- **Flujo multipágina y control real de hardware**: exportación a **PDF Multipágina** (`img2pdf` sin pérdidas), **PDF de 1 página**, **PNG** y **JPG**; selección de modo, DPI (`75`–`1200`), área física o personalizada en milímetros, brillo/contraste reales del dispositivo y registro técnico colapsable (oculto por defecto).
-- **Mesa de vista previa pastel (`#EEF2F6`)**: miniatura asíncrona en segundo plano, rotación exacta en `±90°` y descarte rápido de la última página.
-
-### 3. Módulo Imprimir (Integración Directa con CUPS)
-- **Envío directo sin visores pesados**: soporte para `python3-cups` con respaldo automático en herramientas estándar POSIX (`lp`, `lpstat`).
-- **Control completo de impresión**: selector de impresoras CUPS con estado en vivo, número de copias, rango de páginas (`Todas` o intervalos como `1-3, 5`), simple o doble faz (borde largo/corto), múltiples páginas por hoja (`1`, `2` o `4`), calidad (*Borrador ahorro de tinta*, *Normal*, *Alta*) y ajuste automático a la hoja.
-
-### 4. Módulo Herramientas (Rescate CUPS, Mantenimiento y PDF)
-- **Cola de impresión y rescate CUPS en un clic**: visualización de trabajos activos, cancelación individual y botón **Destrabar impresora** que purga trabajos bloqueados y reactiva la cola (`enable` + `accept`).
-- **Hoja de mantenimiento CMYK**: generación inmediata de patrón A4 de prueba y alineación de inyectores CMYK + Negro para guardar o enviar directo a la impresora.
-- **Modo DNI en hoja A4 y unión de documentos**: composición centrada de frente y dorso (desde archivos o tomando las últimas 2 páginas escaneadas) en una única página A4 lista para imprimir, además de unión de múltiples imágenes y PDFs en un solo documento.
+> **Language note:** The desktop UI is currently in Spanish. English localization is tracked as an open issue and contributions are welcome.
 
 ---
 
-## Instalación y Requisitos
+## Implemented Features (v0.2.0)
 
-En distribuciones basadas en **Debian / Ubuntu / Linux Mint**:
+Printia brings its three core modules together under the lightweight [*"Canvas & Pastel Palette"*](DESIGN.md) design system:
+
+### 1. Clean Pastel UI, Profiles, Two-Tier Tutorials & About Dialog
+- **Low-memory native design (< 45 MB RAM)**: bright surfaces (`#F8FAFC` / `#FFFFFF`), pastel accents derived from the official logo, HiDPI-aware `tkinter.ttk` styling, and work-area-aware window sizing that respects desktop panels.
+- **Paper-size profiles dropdown**: ships with 11 protected built-in presets (*A4 Color*, *A4 Grayscale 150 DPI*, *A4 Black & White*, *Legal*, *Letter*, *A5 Receipt*, *B5 Book*, *A6 / ID Card*, *4×6" Photo*, *5×7" Photo*, and *Full Bed*) plus atomic saving of custom user profiles in `~/.config/printia/profiles.json`.
+- **Non-intrusive two-tier tutorials**:
+  - *Initial walkthrough*: a secondary floating window on first run (or via the top bar) guiding through the 5 core areas while highlighting each card in blue (`#245DC1`).
+  - *Contextual `?` help*: on-demand buttons on each section that highlight the relevant card and explain its options.
+- **About dialog**: displays the full logo, current version, Gemini AI attribution, MIT license info, and a built-in update changelog.
+
+### 2. Scan Module (Persistent `libsane`)
+- **Persistent `python3-sane` session**: discovers and opens the scanner once, keeping the session alive between pages to eliminate reconnection delays.
+- **Thread-safe worker architecture**: dedicated SANE daemon thread communicating asynchronously with the UI, dynamic `airscan:e0/e1/...` URI normalization, and automatic reconnect retries on USB/eSCL hiccups.
+- **Multi-page workflow & real hardware controls**: export to **Multi-page PDF** (lossless `img2pdf`), **Single-page PDF**, **PNG**, and **JPG**; color mode, DPI (`75`–`1200`), standard or custom millimeter scan area, real device brightness/contrast ranges, and a collapsible technical log (hidden by default inside a scrollable left panel).
+- **Interactive preview panel**: asynchronous background thumbnails, `±90°` rotation, quick last-page discard, inline zoom/pan, and a full floating zoom viewer.
+
+### 3. Print Module (Direct CUPS Integration)
+- **Direct printing without heavy viewers**: uses `python3-cups` with automatic fallback to standard POSIX CUPS tools (`lp`, `lpstat`).
+- **Broad format support & live preview**: print and preview **PDFs** (paginated rendering via `pdftoppm`/`gs`), **images** (PNG/JPG/TIFF/WebP), **plain text** (`txt`, `md`, `csv`, `log`, source files), and **Office documents** (`docx`, `odt`, `xlsx`, `pptx` converted on the fly via headless LibreOffice), with inline zoom and a floating zoom viewer.
+- **Complete print controls**: live CUPS printer selector and status pill, copies, page ranges (`1-3, 5`), single or duplex (long/short edge), pages per sheet (`1`, `2`, `4`), quality (*Draft ink-saver*, *Normal*, *High*), and fit-to-page.
+
+### 4. Tools Module (CUPS Rescue, Maintenance & PDF Utilities)
+- **Print queue & one-click CUPS rescue**: inspect active jobs, cancel individual jobs, or click **Rescue printer** to purge stuck jobs and re-enable/accept jobs on the queue.
+- **CMYK maintenance sheet**: instantly generate an A4 CMYK + Black nozzle test and alignment pattern PDF ready to save or print.
+- **ID Card A4 mode & PDF merger**: compose front and back card images centered on a single A4 page (from files or the last 2 scanned pages), and merge multiple images or PDFs into one document.
+
+---
+
+## Installation & Requirements
+
+On **Debian / Ubuntu / Linux Mint** systems:
 
 ```bash
 sudo apt update
-sudo apt install -y python3-tk python3-pil python3-sane python3-img2pdf python3-cups python3-pypdf
+sudo apt install -y python3-tk python3-pil python3-sane python3-img2pdf python3-cups python3-pypdf poppler-utils
 ```
 
-> `python3-img2pdf`, `python3-cups` y `python3-pypdf` (o `qpdf`) cuentan con respaldos automáticos, pero se recomiendan para ensamblar documentos PDF con consumo mínimo de memoria RAM y comunicación directa con CUPS.
+- **Optional (for `.docx` / `.odt` / `.xlsx` / `.pptx` printing & preview):**
+  ```bash
+  sudo apt install -y libreoffice-writer
+  ```
 
-### Ejecución
+> `python3-img2pdf`, `python3-cups`, `python3-pypdf` (or `qpdf`), and `poppler-utils` (or `ghostscript`) have automatic fallbacks, but installing them is recommended for minimal RAM usage, PDF previews, and direct CUPS communication.
+
+### Running Printia
 
 ```bash
 git clone https://github.com/FabriTape/Printia.git
@@ -70,38 +79,39 @@ cd Printia
 python3 printia.py
 ```
 
-*(Por compatibilidad hacia atrás, ejecutar `python3 hp_scan_gui.py` también inicia `PrintiaApp`.)*
+*(For backwards compatibility, running `python3 hp_scan_gui.py` also launches `PrintiaApp`.)*
 
 ---
 
-## Estructura del Proyecto
+## Project Structure
 
-- [`printia.py`](printia.py) — Punto de entrada principal de escritorio (`PrintiaApp`).
-- [`hp_scan_gui.py`](hp_scan_gui.py) — Lanzador compatible hacia atrás (`HPScanGUI = PrintiaApp`).
-- `printia/app.py` — Ventana principal e integración de las vistas Escanear, Imprimir y Herramientas.
-- `printia/theme.py` — Paleta *"Lienzo & Paleta Pastel"*, estilos `ttk` HiDPI y tarjetas `HighlightCard`.
-- `printia/tutorials.py` — Recorrido inicial flotante de 5 pasos y ayudas contextuales `?` con resalto azul.
-- `printia/settings.py` y `printia/profiles.py` — Persistencia local XDG y selector desplegable de perfiles.
-- `printia/sane_worker.py` — Hilo persistente dedicado a `libsane`.
-- `printia/cups_backend.py` — Servicio de impresión, consulta de colas y rescate CUPS.
-- `printia/doc_tools.py` — Empaquetado PDF multipágina, Modo DNI A4, unión de documentos y hoja CMYK.
+- [`printia.py`](printia.py) — Main desktop entrypoint (`PrintiaApp`).
+- [`hp_scan_gui.py`](hp_scan_gui.py) — Backwards-compatible launcher (`HPScanGUI = PrintiaApp`).
+- `printia/app.py` — Main window integrating Scan, Print, Tools, zoom viewer, and About dialog.
+- `printia/theme.py` — *"Canvas & Pastel Palette"* theme, HiDPI `ttk` styles, and `HighlightCard`.
+- `printia/tutorials.py` — Floating 5-step initial tour and contextual `?` help controller.
+- `printia/settings.py` & `printia/profiles.py` — Local XDG persistence and paper-size profiles bar.
+- `printia/sane_worker.py` — Dedicated persistent `libsane` worker thread.
+- `printia/cups_backend.py` — CUPS printing, queue inspection, and printer rescue service.
+- `printia/doc_tools.py` — Multi-page PDF packaging, A4 ID card composer, PDF merger, and CMYK test sheet.
+- `tests/test_printia.py` — Automated UI, profiles, tutorials, backends, and RAM footprint test suite.
 
 ---
 
-## Transparencia sobre IA y Apoyo al Proyecto
+## AI Transparency & Supporting the Project
 
-Este programa fue **desarrollado con asistencia de Inteligencia Artificial**, combinando diseño de producto, pruebas sobre hardware real y generación/arquitectura asistida por IA para crear una herramienta libre, rápida y útil para toda la comunidad.
+This project was **built with Artificial Intelligence assistance (Gemini)**, combining product design, real hardware testing, and AI-assisted architecture and code generation to deliver a fast, free, open-source utility for the Linux community.
 
-Si **Printia** te ahorra tiempo o te gusta su filosofía y querés apoyar el trabajo para ayudar a **pagar la licencia de las herramientas de IA** con las que se construye y mantiene el proyecto, podés invitar un cafecito acá:
+If **Printia** saves you time or aligns with your philosophy and you would like to help cover the **AI tool subscription costs** used to build and maintain it, you can support the project on Ko-fi:
 
 👉 **[https://ko-fi.com/fabritape](https://ko-fi.com/fabritape)**
 
-¡Toda colaboración, estrella en el repositorio, reporte de *issues* o *pull request* suma muchísimo!
+Stars, bug reports, translations, and pull requests are always welcome!
 
 ---
 
-## Licencia y Autoría
+## License & Attribution
 
-Distribuido bajo la **Licencia MIT**. Consultá el archivo [`LICENSE`](LICENSE) para más detalles.
+Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for full details.
 
-**© 2026 FabriTape** — Citar a **FabriTape (2026)** al reutilizar o redistribuir este software.
+**© 2026 FabriTape** — Please credit **FabriTape (2026)** when reusing or redistributing this software.
