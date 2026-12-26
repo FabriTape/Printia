@@ -5,23 +5,7 @@
 
 version: 2
 updates:
-  # Mantiene actualizadas las dependencias de Python si se agrega requirements.txt o pyproject.toml
-  - package-ecosystem: "pip"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "09:00"
-      timezone: "America/Argentina/Buenos_Aires"
-    open-pull-requests-limit: 5
-    commit-message:
-      prefix: "deps"
-      include: "scope"
-    labels:
-      - "dependencies"
-      - "python"
-
-  # Mantiene actualizadas las acciones cuando agregues workflows en .github/workflows/
+  # Keeps GitHub Actions workflows (.github/workflows/) up to date weekly
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
