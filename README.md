@@ -100,7 +100,7 @@ python3 printia.py
 
 ## AI Transparency & Supporting the Project
 
-This project was **built with Artificial Intelligence assistance (Gemini)**, combining product design, real hardware testing, and AI-assisted architecture and code generation to deliver a fast, free, open-source utility for the Linux community.
+This project was **built with Artificial Intelligence assistance (Gemini)**, combining product design, real hardware testing, and AI-assisted architecture and code generation to deliver a fast, free, open-source utility for the community.
 
 If **Printia** saves you time or aligns with your philosophy and you would like to help cover the **AI tool subscription costs** used to build and maintain it, you can support the project on Ko-fi:
 
