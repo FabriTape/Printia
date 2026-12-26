@@ -81,6 +81,18 @@ python3 printia.py
 
 *(For backwards compatibility, running `python3 hp_scan_gui.py` also launches `PrintiaApp`.)*
 
+### Android Alternative (`.apk`)
+
+An **Android native build** (Kotlin + Jetpack Compose, ~6 MB APK) is available in `android/` and published under **[GitHub Releases](https://github.com/FabriTape/Printia/releases)** as a mobile alternative to Linux/Windows desktop:
+
+- **Wi-Fi eSCL / AirScan scanning** (mDNS local discovery) + **Camera / Gallery to Multi-page PDF**.
+- **Direct Android printing** via `PrintManager` (Mopria / IPP / Wi-Fi / USB).
+- **Paper-size profiles dropdown**, **A4 ID card mode**, **PDF merger**, **CMYK maintenance sheet**, and the **two-tier tutorial & `?` blue-highlight system**.
+
+### Low-Token Localization (`i18n`)
+
+Printia includes a zero-token AST string extractor and SHA-256 incremental translator tool ([`scripts/i18n_tool.py`](scripts/i18n_tool.py)) alongside [`printia/i18n.py`](printia/i18n.py) and `locales/` (`es.json`, `en.json`). It extracts only user-facing strings without sending source code to an LLM, exporting compact TSV deltas only for new or changed strings.
+
 ---
 
 ## Project Structure

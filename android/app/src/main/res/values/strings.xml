@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Printia</string>
+    <string name="tagline">PRINT, SCAN &amp; TOOLS. NOTHING ELSE.</string>
+    <string name="tab_scan">📄 Escanear</string>
+    <string name="tab_print">🖨️ Imprimir</string>
+    <string name="tab_tools">🛠️ Herramientas</string>
+    <string name="btn_tour">Tutorial inicial</string>
+    <string name="btn_about">Acerca de</string>
+    <string name="profile_label">Perfil:</string>
+    <string name="btn_save_profile">Guardar actual</string>
+    <string name="btn_delete">Eliminar</string>
+    <string name="tour_window_title">Recorrido inicial de Printia</string>
+    <string name="tour_skip">Saltar</string>
+    <string name="tour_prev">Anterior</string>
+    <string name="tour_next">Siguiente</string>
+    <string name="tour_finish">Finalizar</string>
+</resources>

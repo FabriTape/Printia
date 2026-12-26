@@ -25,3 +25,11 @@ printia_tmp_*/
 Thumbs.db
 *.swp
 *~
+
+# Compilación Android local
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
