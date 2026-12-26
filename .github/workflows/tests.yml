@@ -1,0 +1,40 @@
+name: Tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Syntax & Automated QA Suite
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3 \
+            python3-tk \
+            python3-pil \
+            python3-img2pdf \
+            python3-pypdf \
+            poppler-utils \
+            x11-utils \
+            xvfb \
+            fonts-dejavu-core
+
+      - name: Check Python syntax
+        run: python3 -m py_compile printia.py hp_scan_gui.py printia/*.py tests/test_printia.py
+
+      - name: Run Printia test suite under Xvfb
+        run: xvfb-run -a python3 -m unittest discover -s tests -v
